@@ -7,16 +7,17 @@
 //! - `pp github` copies the password.
 //! - `pp u github` copies the username.
 //! - `pp t github` copies the one-time code.
+//!
+//! The prefix alone shows a result that reloads the list. Before the first load of a locked
+//! session, every search shows a result that unlocks it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use zbus::{Connection, Variant, interface};
 
-use crate::actions::{self, CopySettings, Field};
-use crate::index::Index;
-use crate::krunner::{FIRST_LOAD_WAIT, MAX_RESULTS};
+use crate::actions::{Actions, Field};
+use crate::krunner::{FIRST_LOAD_WAIT, MAX_RESULTS, RELOAD_MATCH_ID, UNLOCK_MATCH_ID};
 use crate::search::Query;
 
 pub const PREFIX: &str = "pp";
@@ -25,19 +26,18 @@ const MODE_TOTP: &str = "t";
 /// A `GThemedIcon` with a fallback: Breeze has the first name, Adwaita only the second.
 const ICON: &str = ". GThemedIcon dialog-password dialog-password-symbolic";
 
+/// Plain result ids have no `:`, so they cannot clash with [`result_id`].
+const UNLOCK_ID: &str = UNLOCK_MATCH_ID;
+const RELOAD_ID: &str = RELOAD_MATCH_ID;
+const RELOAD_ICON: &str = ". GThemedIcon view-refresh view-refresh-symbolic";
+
 pub struct SearchProvider {
-    index: Arc<Index>,
-    copy: CopySettings,
-    refresh_after: Duration,
+    actions: Arc<Actions>,
 }
 
 impl SearchProvider {
-    pub fn new(index: Arc<Index>, copy: CopySettings, refresh_after: Duration) -> Self {
-        Self {
-            index,
-            copy,
-            refresh_after,
-        }
+    pub fn new(actions: Arc<Actions>) -> Self {
+        Self { actions }
     }
 
     async fn results(&self, terms: &[String]) -> Vec<String> {
@@ -46,10 +46,12 @@ impl SearchProvider {
         };
         let query = Query::parse(&query);
         if query.is_empty() {
-            return Vec::new();
+            return vec![RELOAD_ID.to_owned()];
         }
-        let snapshot = self.index.wait_loaded(FIRST_LOAD_WAIT).await;
-        self.index.refresh_if_older_than(self.refresh_after);
+        let snapshot = self.actions.index.wait_loaded(FIRST_LOAD_WAIT).await;
+        if snapshot.entries.is_empty() && snapshot.locked {
+            return vec![UNLOCK_ID.to_owned()];
+        }
         snapshot
             .search(&query, MAX_RESULTS)
             .into_iter()
@@ -75,10 +77,21 @@ impl SearchProvider {
     }
 
     fn get_result_metas(&self, identifiers: Vec<String>) -> Vec<HashMap<String, Variant<'static>>> {
-        let snapshot = self.index.snapshot();
+        let snapshot = self.actions.index.snapshot();
         identifiers
             .iter()
             .filter_map(|id| {
+                if let Some((name, description, icon)) = plain_meta(id) {
+                    return Some(HashMap::from([
+                        ("id".to_owned(), Variant::from(id.clone())),
+                        ("name".to_owned(), Variant::from(name.to_owned())),
+                        (
+                            "description".to_owned(),
+                            Variant::from(description.to_owned()),
+                        ),
+                        ("gicon".to_owned(), Variant::from(icon.to_owned())),
+                    ]));
+                }
                 let (field, entry_id) = parse_result_id(id)?;
                 let entry = snapshot.find(entry_id)?;
                 let description = format!("Copy {} · {}", field.describe(), entry.subtext());
@@ -99,12 +112,16 @@ impl SearchProvider {
         _timestamp: u32,
         #[zbus(connection)] conn: &Connection,
     ) {
+        if plain_meta(&identifier).is_some() {
+            self.actions.reload_and_notify(conn);
+            return;
+        }
         let Some((field, entry_id)) = parse_result_id(&identifier) else {
             eprintln!("activate: malformed id {identifier}");
             return;
         };
-        match self.index.snapshot().find(entry_id) {
-            Some(entry) => actions::copy_and_notify(conn, self.copy, &entry, field),
+        match self.actions.index.snapshot().find(entry_id) {
+            Some(entry) => self.actions.copy_and_notify(conn, &entry, field),
             None => eprintln!("activate: no entry with id {entry_id}"),
         }
     }
@@ -129,6 +146,23 @@ fn parse_terms(terms: &[String]) -> Option<(Field, String)> {
         _ => (Field::Password, rest),
     };
     Some((field, rest.join(" ")))
+}
+
+/// Name, description and icon of a result that is not an item. Picking one reloads the list.
+fn plain_meta(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match id {
+        UNLOCK_ID => Some((
+            "Proton Pass is locked",
+            "Press Enter to unlock and load your logins",
+            ICON,
+        )),
+        RELOAD_ID => Some((
+            "Reload Proton Pass logins",
+            "Press Enter to load the list again from Proton Pass",
+            RELOAD_ICON,
+        )),
+        _ => None,
+    }
 }
 
 fn result_id(field: Field, entry_id: &str) -> String {

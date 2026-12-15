@@ -32,7 +32,7 @@ async fn session_with(args: &[&str], wayland: bool) -> Session {
     Session::start(Options {
         wayland,
         args,
-        fail_with: None,
+        ..Options::default()
     })
     .await
 }
@@ -105,10 +105,19 @@ async fn matching_ignores_accents_and_case() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn empty_and_unmatched_queries_return_nothing() {
+async fn prefix_alone_offers_a_reload() {
     let s = session().await;
-    assert!(s.krunner_match("pp ").await.is_empty());
-    assert!(s.krunner_match("pp    ").await.is_empty());
+    for query in ["pp ", "pp    "] {
+        let matches = s.krunner_match(query).await;
+        assert_eq!(ids(&matches), ["reload"]);
+        assert_eq!(matches[0].1, "Reload Proton Pass logins");
+        assert!(actions(&matches[0]).is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unmatched_queries_return_nothing() {
+    let s = session().await;
     assert!(s.krunner_match("pp nothing-like-this").await.is_empty());
 }
 
@@ -164,50 +173,91 @@ async fn load_error_shows_as_a_result_and_running_it_does_nothing() {
     assert_eq!(s.notification_count(), 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn teardown_reloads_stale_data() {
-    let s = session_with(&["--refresh-after", "0"], false).await;
-    assert!(s.krunner_match("pp renamed").await.is_empty());
+fn rename_sso(s: &Session) {
     let work = s.data.join("items-share-work.json");
     let json = std::fs::read_to_string(&work)
         .unwrap()
         .replace("Work SSO", "Work SSO renamed");
     std::fs::write(&work, json).unwrap();
+}
 
-    s.krunner_teardown().await;
-    let mut found = Vec::new();
-    for _ in 0..100 {
-        found = s.krunner_match("pp renamed").await;
-        if !found.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(ids(&found), [SSO]);
+fn vault_lists(s: &Session) -> usize {
+    s.pass_cli_calls()
+        .iter()
+        .filter(|c| c.starts_with("vault list"))
+        .count()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn teardown_keeps_fresh_data() {
+async fn reload_result_loads_new_data_and_reports_it() {
     let s = session().await;
+    assert!(s.krunner_match("pp renamed").await.is_empty());
+    rename_sso(&s);
+
+    s.krunner_run("reload", "").await;
+    let n = s.next_notification().await;
+    assert_eq!(
+        (n.summary.as_str(), n.body.as_str()),
+        ("Loaded 3 logins", "Search again to see them.")
+    );
+    assert_eq!(ids(&s.krunner_match("pp renamed").await), [SSO]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_and_teardown_never_call_pass_cli() {
+    // A call would keep a session lock from timing out, however old the list is.
+    let s = session_with(&["--refresh-after", "0"], false).await;
     s.krunner_match("pp github").await;
     let before = s.pass_cli_calls().len();
+    s.krunner_match("pp bank").await;
     s.krunner_teardown().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(s.pass_cli_calls().len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn failed_reload_keeps_earlier_results() {
+async fn a_pick_reloads_an_old_list() {
+    // Without Wayland the copy fails, but the pick still counts.
     let s = session_with(&["--refresh-after", "0"], false).await;
-    assert_eq!(ids(&s.krunner_match("pp github").await), [GITHUB, SSO]);
-    std::fs::write(s.data.join("fail"), "Error: network down").unwrap();
-    let before = s.pass_cli_calls().len();
-    s.krunner_teardown().await;
+    s.krunner_match("pp github").await;
+    rename_sso(&s);
+    s.krunner_run(GITHUB, "username").await;
+    s.next_notification().await;
     s.eventually(Duration::from_secs(5), || {
-        (s.pass_cli_calls().len() > before).then_some(())
+        (vault_lists(&s) == 2).then_some(())
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..100 {
+        if ids(&s.krunner_match("pp renamed").await) == [SSO] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "the reload did not reach the list; log:\n{}",
+        s.service_log()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_keeps_a_fresh_list() {
+    let s = session().await;
+    s.krunner_match("pp github").await;
+    s.krunner_run(GITHUB, "username").await;
+    s.next_notification().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(vault_lists(&s), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_reload_keeps_earlier_results() {
+    let s = session().await;
+    assert_eq!(ids(&s.krunner_match("pp github").await), [GITHUB, SSO]);
+    std::fs::write(s.data.join("fail"), "Error: network down").unwrap();
+    s.krunner_run("reload", "").await;
+    let n = s.next_notification().await;
+    assert_eq!(n.summary, "Could not load logins");
+    assert!(n.body.contains("network down"), "{}", n.body);
     assert_eq!(ids(&s.krunner_match("pp github").await), [GITHUB, SSO]);
 }
 

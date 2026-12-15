@@ -25,7 +25,7 @@ async fn session(wayland: bool, backend: &str) -> Session {
     Session::start(Options {
         wayland,
         args,
-        fail_with: None,
+        ..Options::default()
     })
     .await
 }
@@ -34,12 +34,27 @@ async fn session(wayland: bool, backend: &str) -> Session {
 async fn searches_without_prefix_return_nothing() {
     let s = session(false, "auto").await;
     assert!(s.gnome_initial("github").await.is_empty());
-    assert!(s.gnome_initial("pp").await.is_empty());
     assert!(
         s.pass_cli_calls()
             .iter()
             .all(|c| !c.starts_with("item view"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prefix_alone_offers_a_reload() {
+    let s = session(false, "auto").await;
+    let ids = s.gnome_initial("pp").await;
+    assert_eq!(ids, ["reload"]);
+    let metas = s.gnome_metas(&ids).await;
+    assert_eq!(meta(&metas[0], "name"), "Reload Proton Pass logins");
+    assert_eq!(
+        meta(&metas[0], "description"),
+        "Press Enter to load the list again from Proton Pass"
+    );
+
+    s.gnome_activate("reload").await;
+    assert_eq!(s.next_notification().await.summary, "Loaded 3 logins");
 }
 
 #[tokio::test(flavor = "multi_thread")]

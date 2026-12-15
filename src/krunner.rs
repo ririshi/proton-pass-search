@@ -4,6 +4,9 @@
 //! KRunner sends a query here only when it starts with [`PREFIX`], or always in single-runner
 //! mode, where the prefix is optional. Enter copies the password; the action buttons copy the
 //! username or the current one-time code.
+//!
+//! The prefix alone shows a result that reloads the list. Before the first load of a locked
+//! session, every query shows a result that unlocks it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,8 +14,8 @@ use std::time::Duration;
 
 use zbus::{Connection, Variant, interface};
 
-use crate::actions::{self, CopySettings, Field};
-use crate::index::{Entry, Index};
+use crate::actions::{Actions, Field};
+use crate::index::Entry;
 use crate::search::Query;
 
 /// Plain text, so it goes into the match regex unescaped.
@@ -21,6 +24,8 @@ pub const MAX_RESULTS: usize = 15;
 /// Below KRunner's 25 s D-Bus call timeout.
 pub const FIRST_LOAD_WAIT: Duration = Duration::from_secs(20);
 const ERROR_MATCH_ID: &str = "error";
+pub const UNLOCK_MATCH_ID: &str = "unlock";
+pub const RELOAD_MATCH_ID: &str = "reload";
 const ACTION_USERNAME: &str = "username";
 const ACTION_TOTP: &str = "totp";
 /// `KRunner::QueryMatch::CategoryRelevance::Highest`.
@@ -38,18 +43,12 @@ type RemoteMatch = (
 );
 
 pub struct Runner {
-    index: Arc<Index>,
-    copy: CopySettings,
-    refresh_after: Duration,
+    actions: Arc<Actions>,
 }
 
 impl Runner {
-    pub fn new(index: Arc<Index>, copy: CopySettings, refresh_after: Duration) -> Self {
-        Self {
-            index,
-            copy,
-            refresh_after,
-        }
+    pub fn new(actions: Arc<Actions>) -> Self {
+        Self { actions }
     }
 }
 
@@ -71,10 +70,13 @@ impl Runner {
     async fn match_query(&self, query: String) -> Vec<RemoteMatch> {
         let query = Query::parse(query.strip_prefix(PREFIX).unwrap_or(&query));
         if query.is_empty() {
-            return Vec::new();
+            return vec![reload_match()];
         }
-        let snapshot = self.index.wait_loaded(FIRST_LOAD_WAIT).await;
+        let snapshot = self.actions.index.wait_loaded(FIRST_LOAD_WAIT).await;
         if snapshot.entries.is_empty() {
+            if snapshot.locked {
+                return vec![unlock_match()];
+            }
             return match &snapshot.error {
                 Some(error) => vec![error_match(error)],
                 None => Vec::new(),
@@ -90,8 +92,13 @@ impl Runner {
 
     /// Returns at once; the copy runs in the background so KRunner can close.
     fn run(&self, match_id: String, action_id: String, #[zbus(connection)] conn: &Connection) {
-        if match_id == ERROR_MATCH_ID {
-            return;
+        match match_id.as_str() {
+            ERROR_MATCH_ID => return,
+            UNLOCK_MATCH_ID | RELOAD_MATCH_ID => {
+                self.actions.reload_and_notify(conn);
+                return;
+            }
+            _ => {}
         }
         let field = match action_id.as_str() {
             "" => Field::Password,
@@ -102,16 +109,15 @@ impl Runner {
                 return;
             }
         };
-        match self.index.snapshot().find(&match_id) {
-            Some(entry) => actions::copy_and_notify(conn, self.copy, &entry, field),
+        match self.actions.index.snapshot().find(&match_id) {
+            Some(entry) => self.actions.copy_and_notify(conn, &entry, field),
             None => eprintln!("run: no entry with id {match_id}"),
         }
     }
 
-    /// Called when a KRunner session ends; reloads the vaults if the data is old.
-    fn teardown(&self) {
-        self.index.refresh_if_older_than(self.refresh_after);
-    }
+    /// Called when a KRunner session ends. Reloading here would keep a session lock from
+    /// timing out; see `actions` for when the list reloads.
+    fn teardown(&self) {}
 
     /// Needed only by runners that open windows.
     fn set_activation_token(&self, _token: String) {}
@@ -155,15 +161,43 @@ fn remote_match(entry: &Entry, relevance: f64) -> RemoteMatch {
 }
 
 fn error_match(error: &str) -> RemoteMatch {
+    plain_match(
+        ERROR_MATCH_ID,
+        "Proton Pass: could not load logins",
+        error,
+        "dialog-error",
+    )
+}
+
+fn unlock_match() -> RemoteMatch {
+    plain_match(
+        UNLOCK_MATCH_ID,
+        "Proton Pass is locked",
+        "Press Enter to unlock and load your logins",
+        "dialog-password",
+    )
+}
+
+fn reload_match() -> RemoteMatch {
+    plain_match(
+        RELOAD_MATCH_ID,
+        "Reload Proton Pass logins",
+        "Press Enter to load the list again from Proton Pass",
+        "view-refresh",
+    )
+}
+
+/// A match with no action buttons.
+fn plain_match(id: &str, text: &str, subtext: &str, icon: &str) -> RemoteMatch {
     let properties = HashMap::from([
-        ("subtext".to_owned(), Variant::from(error.to_owned())),
+        ("subtext".to_owned(), Variant::from(subtext.to_owned())),
         ("actions".to_owned(), Variant::from(Vec::<String>::new())),
         ("category".to_owned(), Variant::from(CATEGORY.to_owned())),
     ]);
     (
-        ERROR_MATCH_ID.to_owned(),
-        "Proton Pass: could not load logins".to_owned(),
-        "dialog-error".to_owned(),
+        id.to_owned(),
+        text.to_owned(),
+        icon.to_owned(),
         CATEGORY_RELEVANCE_HIGHEST,
         1.0,
         properties,

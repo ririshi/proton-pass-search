@@ -1,0 +1,27 @@
+#!/bin/sh
+# Stands in for pinentry in integration tests, over the Assuan protocol. Each GETPIN answers
+# with the next line of `pins` in $FAKE_PASS_DIR, or cancels when no line is left. Every
+# command, with its argument, goes to pinentry.log there.
+set -eu
+d="$FAKE_PASS_DIR"
+echo OK Pleased to meet you
+answered=0
+while IFS= read -r line; do
+    echo "$line" >> "$d/pinentry.log"
+    case "$line" in
+    GETPIN)
+        answered=$((answered + 1))
+        pin=$(sed -n "${answered}p" "$d/pins" 2>/dev/null || true)
+        if [ -n "$pin" ]; then
+            echo "D $pin"
+            echo OK
+        else
+            echo "ERR 83886179 Operation cancelled <Pinentry>"
+        fi ;;
+    BYE)
+        echo OK closing connection
+        exit 0 ;;
+    *)
+        echo OK ;;
+    esac
+done

@@ -2,13 +2,44 @@
 //!
 //! Commands run with an argument list, never through a shell. Output buffers are wiped when
 //! dropped, and listings keep no passwords or TOTP secrets: the parser skips those fields.
+//!
+//! A session with a lock (`pass-cli session create-lock`) refuses every call once it has been
+//! idle for its lock timeout. Such a call fails with [`Locked`], and [`unlock`] lifts the lock.
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 const PASS_CLI: &str = "pass-cli";
+/// The name of Proton's API error 300008, which `pass-cli` prints for a locked session.
+const SESSION_LOCKED: &str = "SessionLocked";
+/// Part of the prompt of `pass-cli session unlock`: "Enter lock code: ".
+const UNLOCK_PROMPT: &str = "lock code";
+/// How long `pass-cli session unlock` may take, including its calls to Proton.
+const UNLOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A call failed because the session is locked.
+#[derive(Debug)]
+pub struct Locked;
+
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Proton Pass session is locked")
+    }
+}
+
+impl std::error::Error for Locked {}
+
+pub fn is_locked(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.is::<Locked>())
+}
 
 pub struct Vault {
     pub name: String,
@@ -169,6 +200,9 @@ async fn run(args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
     let stdout = Zeroizing::new(out.stdout);
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains(SESSION_LOCKED) {
+            return Err(Locked.into());
+        }
         bail!(
             "`{PASS_CLI} {} {}` failed: {}",
             args[0],
@@ -177,6 +211,121 @@ async fn run(args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
         );
     }
     Ok(stdout)
+}
+
+/// Unlocks the session with its lock code.
+///
+/// `pass-cli session unlock` reads the code from its controlling terminal only. So it runs in a
+/// new session on a pseudo-terminal, and the code goes to that terminal after the prompt shows.
+pub async fn unlock(code: &str) -> Result<()> {
+    tokio::time::timeout(UNLOCK_TIMEOUT, unlock_on_pty(code))
+        .await
+        .map_err(|_| anyhow::anyhow!("`{PASS_CLI} session unlock` timed out"))?
+}
+
+async fn unlock_on_pty(code: &str) -> Result<()> {
+    let (master, slave) = open_pty().context("opening a pseudo-terminal")?;
+    let slave_fd = slave.as_raw_fd();
+    let mut command = Command::new(PASS_CLI);
+    // As its stdin, the child holds the terminal from `exec` on. Without a holder, a read from
+    // `master` fails with EIO, as if the child had exited.
+    command
+        .args(["session", "unlock"])
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // SAFETY: the closure calls only async-signal-safe functions.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 || libc::ioctl(slave_fd, libc::TIOCSCTTY, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("starting `{PASS_CLI}`"))?;
+    // The command held the parent's copy of the slave; with it gone, reads from `master` end
+    // when the child exits.
+    drop(command);
+    let stdout = read_all(child.stdout.take().expect("stdout is piped"));
+    let stderr = read_all(child.stderr.take().expect("stderr is piped"));
+
+    let mut terminal = tokio::fs::File::from_std(std::fs::File::from(master));
+    if wait_for_prompt(&mut terminal).await {
+        let line = Zeroizing::new(format!("{code}\n"));
+        terminal
+            .write_all(line.as_bytes())
+            .await
+            .context("writing the lock code")?;
+        terminal.flush().await.context("writing the lock code")?;
+    }
+
+    let status = child.wait().await.context("waiting for `pass-cli`")?;
+    let stdout = stdout.await.context("reading `pass-cli` output")??;
+    let stderr = stderr.await.context("reading `pass-cli` output")??;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        bail!("`{PASS_CLI} session unlock` failed: {}", stderr.trim());
+    }
+    // A session that is not locked needs no code and is not an error.
+    eprintln!(
+        "{PASS_CLI} session unlock: {}",
+        String::from_utf8_lossy(&stdout).trim()
+    );
+    Ok(())
+}
+
+/// A pseudo-terminal: (master, slave). Neither end survives into a child's `exec`.
+fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: on success, openpty hands over two new descriptors that nothing else owns.
+    let fds = unsafe {
+        let opened = libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        if opened == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+    };
+    for fd in [&fds.0, &fds.1] {
+        // SAFETY: `fd` is open and owned by this function.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(fds)
+}
+
+/// Reads the terminal until the unlock prompt shows. False if the child exits without one.
+async fn wait_for_prompt(terminal: &mut tokio::fs::File) -> bool {
+    let mut seen = Vec::new();
+    let mut chunk = [0; 256];
+    loop {
+        // A read of a master whose slave has closed fails with EIO.
+        match terminal.read(&mut chunk).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => seen.extend_from_slice(&chunk[..n]),
+        }
+        if String::from_utf8_lossy(&seen).contains(UNLOCK_PROMPT) {
+            return true;
+        }
+    }
+}
+
+fn read_all(mut from: impl AsyncRead + Unpin + Send + 'static) -> JoinHandle<Result<Vec<u8>>> {
+    tokio::spawn(async move {
+        let mut buf = Vec::new();
+        from.read_to_end(&mut buf).await?;
+        Ok(buf)
+    })
 }
 
 fn zeroizing_string<'de, D: Deserializer<'de>>(d: D) -> Result<Zeroizing<String>, D::Error> {

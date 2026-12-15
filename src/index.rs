@@ -1,6 +1,8 @@
 //! In-memory list of login items, loaded from all vaults in parallel.
 //!
 //! Entries hold titles, usernames, emails and URLs, never secrets. Nothing is written to disk.
+//! Searches never reload the list, because each call to Proton keeps a session lock from
+//! timing out: see `actions` for when it reloads.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +11,7 @@ use anyhow::{Context, Result};
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 
-use crate::pass_cli::{self, Login};
+use crate::pass_cli::{self, Login, is_locked};
 use crate::search::{Field, Query, Weight};
 
 pub struct Entry {
@@ -71,6 +73,8 @@ pub struct Snapshot {
     pub loaded: bool,
     /// The last load error. Entries from an earlier successful load are kept.
     pub error: Option<String>,
+    /// The last load failed because the session is locked.
+    pub locked: bool,
     pub refreshed_at: Instant,
 }
 
@@ -104,6 +108,7 @@ impl Index {
             entries: Vec::new(),
             loaded: false,
             error: None,
+            locked: false,
             refreshed_at: Instant::now(),
         };
         Self {
@@ -131,9 +136,11 @@ impl Index {
         }
     }
 
-    /// Reloads all vaults. Returns at once if a reload is already running.
+    /// Reloads all vaults. If a reload is already running, waits for it and does not start
+    /// another.
     pub async fn refresh(&self) {
         let Ok(_guard) = self.refreshing.try_lock() else {
+            let _running = self.refreshing.lock().await;
             return;
         };
         let started = Instant::now();
@@ -148,6 +155,7 @@ impl Index {
                     entries,
                     loaded: true,
                     error: None,
+                    locked: false,
                     refreshed_at: Instant::now(),
                 }
             }
@@ -157,6 +165,7 @@ impl Index {
                 Snapshot {
                     entries: self.snapshot().entries.clone(),
                     loaded: true,
+                    locked: is_locked(&e),
                     error: Some(error),
                     refreshed_at: Instant::now(),
                 }
@@ -226,6 +235,7 @@ mod tests {
             entries,
             loaded: true,
             error: None,
+            locked: false,
             refreshed_at: Instant::now(),
         }
     }

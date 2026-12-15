@@ -2,10 +2,33 @@
 # Stands in for Proton's pass-cli in integration tests: serves the files in $FAKE_PASS_DIR and
 # appends each call to calls.log there. A file named `fail` makes every call fail with its
 # contents on stderr; `fail-view` does the same for `item view` only.
+#
+# A file named `locked` locks the session with its contents as the lock code: every call but
+# `session unlock` then fails as the real one does. `session unlock` reads the code from the
+# controlling terminal with echo off, as the real one does, and removes the file if it matches.
 set -eu
 d="$FAKE_PASS_DIR"
 echo "$*" >> "$d/calls.log"
 if [ -f "$d/fail" ]; then cat "$d/fail" >&2; exit 1; fi
+if [ "$1 $2" = "session unlock" ]; then
+    if [ ! -f "$d/locked" ]; then echo "Session is not locked"; exit 0; fi
+    printf 'Enter lock code: ' > /dev/tty
+    stty -echo < /dev/tty
+    IFS= read -r code < /dev/tty
+    if [ "$code" = "$(cat "$d/locked")" ]; then
+        rm "$d/locked"
+        echo "Session unlocked successfully"
+        exit 0
+    fi
+    echo "Error: Error unlocking session" >&2
+    echo "Caused by: Could not perform operation. Reason: WrongLockCode" >&2
+    exit 1
+fi
+if [ -f "$d/locked" ]; then
+    echo "Session is locked. Please unlock your session and try again." >&2
+    echo "Error: Could not perform operation. Reason: SessionLocked" >&2
+    exit 1
+fi
 case "$1 $2" in
 "vault list")
     cat "$d/vaults.json" ;;

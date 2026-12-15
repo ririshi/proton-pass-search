@@ -1,7 +1,8 @@
 //! Runs the service in isolation: a private D-Bus bus, optionally a headless KWin for the
-//! clipboard, a fake `pass-cli` serving `tests/fixtures/data`, and a fake notification server
-//! that records what the service reports. Every process is killed when the [`Session`] drops,
-//! when a panic unwinds past it, or when the test process itself is killed: see [`Reaped`].
+//! clipboard, a fake `pass-cli` serving `tests/fixtures/data`, a fake `pinentry`, and a fake
+//! notification server that records what the service reports. Every process is killed when the
+//! [`Session`] drops, when a panic unwinds past it, or when the test process itself is killed: see
+//! [`Reaped`].
 
 #![allow(dead_code)]
 
@@ -43,6 +44,8 @@ pub struct Options {
     pub args: Vec<String>,
     /// Make every `pass-cli` call fail with this message, from the first one on.
     pub fail_with: Option<&'static str>,
+    /// Lock the session with this lock code before the service starts.
+    pub lock_code: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -51,6 +54,7 @@ impl Default for Options {
             wayland: false,
             args: vec!["--clear-after".into(), "1".into()],
             fail_with: None,
+            lock_code: None,
         }
     }
 }
@@ -118,6 +122,9 @@ impl Session {
         if let Some(message) = options.fail_with {
             std::fs::write(data.join("fail"), message).unwrap();
         }
+        if let Some(code) = options.lock_code {
+            std::fs::write(data.join("locked"), code).unwrap();
+        }
 
         let (dbus, address) = start_dbus(dir.path());
         let (kwin, wayland) = if options.wayland {
@@ -147,6 +154,8 @@ impl Session {
         let mut command = Command::new(env!("CARGO_BIN_EXE_proton-pass-search"));
         command
             .args(&options.args)
+            .arg("--pinentry")
+            .arg(fixtures().join("bin/pinentry"))
             .env("DBUS_SESSION_BUS_ADDRESS", &address)
             .env("FAKE_PASS_DIR", &data)
             .env("PATH", path_with_fake_pass_cli())
@@ -198,6 +207,24 @@ impl Session {
             "service did not claim {BUS_NAME}; log:\n{}",
             self.service_log()
         );
+    }
+
+    /// The lock codes that the fake `pinentry` gives, one for each prompt; then it cancels.
+    pub fn set_pins(&self, pins: &[&str]) {
+        std::fs::write(self.data.join("pins"), pins.join("\n")).unwrap();
+    }
+
+    /// The commands that the fake `pinentry` received, across all prompts.
+    pub fn pinentry_log(&self) -> Vec<String> {
+        std::fs::read_to_string(self.data.join("pinentry.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.data.join("locked").exists()
     }
 
     pub fn service_log(&self) -> String {

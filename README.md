@@ -15,6 +15,8 @@ but nobody has run it on a real GNOME session yet.
 - **KDE:** Plasma 6.
 - **GNOME:** `wl-clipboard` (`wl-copy`), because GNOME's compositor lacks the clipboard
   protocol this tool uses on KDE.
+- **`pinentry`:** only for a session with a lock (see [Session lock](#session-lock)). Use the
+  build for your desktop: `pinentry-gnome3` or `pinentry-qt`.
 
 ## Install
 
@@ -49,6 +51,26 @@ GNOME results have no buttons, so a word after `pp` picks what to copy:
 | `pp u github` | username, or the email if the item has no username |
 | `pp t github` | one-time code |
 
+The prefix alone (`pp`) shows **Reload Proton Pass logins**, which loads the list again.
+
+### Session lock
+
+A lock makes Proton refuse the session after it has been idle for a while, until you enter a
+lock code, like the PIN of the Proton Pass browser extension. Set one up once:
+
+```sh
+pass-cli session create-lock --idle-timeout 300   # 30 to 900 seconds
+```
+
+Then:
+
+- **Searching** never needs the code: the list of titles, usernames and URLs stays in memory.
+- **Copying** from a locked session asks for the code first, with `pinentry`. The prompt names
+  the item and the field. After a wrong code, it shows the error and asks again; cancel to stop.
+- **Before the first load,** for example after you log in, every `pp` search shows
+  **Proton Pass is locked**. Enter asks for the code and loads the list; then search again.
+- **Unlocking here** also unlocks `pass-cli` in your terminals, because both use one session.
+
 ### What you see after copying
 
 A notification names the item and what was copied, never the secret. Passwords and one-time
@@ -62,13 +84,17 @@ search-provider interface at `/gnome`, under the name `local.ProtonPassSearch`. 
 starts it on the first search.
 
 - **Loading:** at start-up, the service lists every vault with `pass-cli` in parallel. That took
-  2–4 s for 473 logins in 14 vaults. Searches after that take milliseconds. The list is
-  reloaded in the background on the first search after it is 5 minutes old.
+  2–4 s for 473 logins in 14 vaults. Searches after that take milliseconds.
+- **Reloading:** after each unlock, after a copy if the list is 5 minutes old, and on
+  **Reload Proton Pass logins**. Searches never call `pass-cli`, because every call to Proton
+  restarts a session lock's idle timer.
 - **Search:** ranks the way Proton Pass's own search does. Every word must occur in the title,
   username, email or a URL. A title match always beats any other match, and an exact match
   beats a prefix, which beats the start of a word, which beats any other substring. Case and
   accents are ignored.
 - **Copying:** fetches the secret with `pass-cli` only when you pick a result.
+- **Unlocking:** `pass-cli session unlock` reads the lock code only from a terminal. The
+  service runs it on a pseudo-terminal of its own and types the code there.
 
 ### Security properties
 
@@ -77,6 +103,8 @@ starts it on the first search.
   parsing, and output buffers are wiped after use.
 - **Nothing on disk:** the service writes no files.
 - **No shell:** `pass-cli` runs with an argument list.
+- **Lock code:** goes from `pinentry` to the pseudo-terminal of `pass-cli session unlock`, never
+  onto a command line, into the environment or into a log, and is wiped after use.
 - **Kept out of clipboard history:** secrets are offered with `x-kde-passwordManagerHint:
   secret`, which Klipper honours. Through `wl-copy` (GNOME), that needs wl-clipboard 2.3.0 or
   later; with an older one, such as 2.2.1 in Ubuntu, secrets are copied without the hint.
@@ -87,8 +115,9 @@ starts it on the first search.
 
 ```text
 --clear-after <SECONDS>    clear copied secrets after this long [default: 30]
---refresh-after <SECONDS>  reload the list on the first search after this long [default: 300]
+--refresh-after <SECONDS>  reload the list after the next copy once it is this old [default: 300]
 --clipboard <BACKEND>      auto | data-control | wl-copy [default: auto]
+--pinentry <PROGRAM>       asks for the lock code of a locked session [default: pinentry]
 ```
 
 To change them, edit the `Exec=` line in
@@ -105,7 +134,9 @@ your desktop:
 
 - **D-Bus:** a private `dbus-daemon` for each test.
 - **Clipboard:** a headless `kwin_wayland --virtual` for tests that copy.
-- **`pass-cli`:** a fake one (`tests/fixtures/bin/pass-cli`) serving `tests/fixtures/data`.
+- **`pass-cli`:** a fake one (`tests/fixtures/bin/pass-cli`) serving `tests/fixtures/data`. It
+  can simulate a session lock, and reads the lock code from its controlling terminal.
+- **`pinentry`:** a fake one (`tests/fixtures/bin/pinentry`) that answers with set codes.
 - **Notifications:** a fake notification server that records what the service sends.
 
 They need `dbus-daemon`, `kwin_wayland` and `wl-clipboard`. Clipboard tests run once for each

@@ -38,12 +38,16 @@ the cost of searching titles only.
 
 Deferred until it matters: it depends on the account type.
 
-## Explain a locked `pass-cli` session
+## Try the session lock against the real `pass-cli`
 
-A session with a lock (`pass-cli session create-lock`) makes every command fail until
-`pass-cli session unlock`, which needs a terminal. Today the raw error shows as a result row or
-notification. A clear message with the unlock command would be friendlier. The exact error text
-is still unknown.
+The lock tests run against a fake `pass-cli` that reads the code from its terminal the way
+rpassword does. Not yet seen against Proton:
+
+- **Prompt:** the service waits for the text "lock code" from "Enter lock code: ".
+- **Wrong code:** the error text that `pass-cli` prints, and whether Proton ends the session
+  after some number of wrong codes.
+- **stdin as a terminal:** the unlock child gets the pseudo-terminal as stdin. Does `pass-cli`
+  act differently when stdin is a terminal?
 
 ## Smaller ideas
 
