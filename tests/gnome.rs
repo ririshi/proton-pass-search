@@ -76,6 +76,8 @@ async fn subsearch_searches_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn metas_describe_what_gets_copied() {
     let s = session(false, "auto").await;
+    // GNOME asks for metas only after a search, which waits for the first load.
+    s.gnome_initial("pp github").await;
     let ids = vec![
         format!("p:{GITHUB}"),
         format!("u:{SSO}"),
