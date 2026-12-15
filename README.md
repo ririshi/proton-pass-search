@@ -78,7 +78,8 @@ starts it on the first search.
 - **Nothing on disk:** the service writes no files.
 - **No shell:** `pass-cli` runs with an argument list.
 - **Kept out of clipboard history:** secrets are offered with `x-kde-passwordManagerHint:
-  secret`, which Klipper honours.
+  secret`, which Klipper honours. Through `wl-copy` (GNOME), that needs wl-clipboard 2.3.0 or
+  later; with an older one, such as 2.2.1 in Ubuntu, secrets are copied without the hint.
 - **One side effect on Proton Business accounts:** listing with `--show-secrets` marks every
   listed item as read in the organisation's audit data. See `TODO.md`.
 

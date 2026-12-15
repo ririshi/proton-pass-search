@@ -248,6 +248,18 @@ per_backend!(
     pass_cli_failure_is_reported,
 );
 
+/// Whether `backend` offers the hint with secrets: `wl-copy` can only from wl-clipboard 2.3.0.
+fn marks_secrets(backend: &str) -> bool {
+    if backend != "wl-copy" {
+        return true;
+    }
+    let help = std::process::Command::new("wl-copy")
+        .arg("--help")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&help.stdout).contains("--sensitive")
+}
+
 async fn clipboard_session(backend: &str) -> Session {
     let s = session_with(&["--clear-after", "1", "--clipboard", backend], true).await;
     s.krunner_match("pp github").await;
@@ -264,7 +276,10 @@ async fn password_is_copied_marked_secret_and_cleared(backend: &str) {
     );
     assert!(n.transient);
     assert_eq!(s.paste().as_deref(), Some("gh-secret-pass"));
-    assert!(s.paste_types().contains(&HINT.to_owned()));
+    assert_eq!(
+        s.paste_types().contains(&HINT.to_owned()),
+        marks_secrets(backend)
+    );
     s.eventually(Duration::from_secs(5), || s.paste().is_none().then_some(()))
         .await;
 }
@@ -303,7 +318,10 @@ async fn one_time_code_is_copied_and_cleared(backend: &str) {
         "Copied one-time code (clears in 1 s)"
     );
     assert_eq!(s.paste().as_deref(), Some("123456"));
-    assert!(s.paste_types().contains(&HINT.to_owned()));
+    assert_eq!(
+        s.paste_types().contains(&HINT.to_owned()),
+        marks_secrets(backend)
+    );
     s.eventually(Duration::from_secs(5), || s.paste().is_none().then_some(()))
         .await;
 }

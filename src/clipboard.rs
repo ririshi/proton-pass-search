@@ -6,8 +6,9 @@
 //! - **wl-copy:** runs `wl-copy --foreground`, which also works without data-control.
 //!
 //! Secrets carry the `x-kde-passwordManagerHint: secret` offer, so clipboard managers such as
-//! Klipper leave them out of their history, and are cleared after a delay. The clipboard is
-//! cleared only if it still holds our copy, so text copied since then survives.
+//! Klipper leave them out of their history, and are cleared after a delay. The wl-copy backend
+//! can make that offer only with wl-clipboard 2.3.0 or later; older versions copy without it.
+//! The clipboard is cleared only if it still holds our copy, so text copied since then survives.
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -111,7 +112,7 @@ async fn copy_data_control(text: &str, content: Content) -> Result<()> {
 async fn copy_wl_copy(text: &str, content: Content) -> Result<()> {
     let mut command = Command::new("wl-copy");
     command.args(["--foreground", "--type", "text/plain"]);
-    if content.is_secret() {
+    if content.is_secret() && wl_copy_has_sensitive().await {
         command.arg("--sensitive");
     }
     let mut child = command
@@ -146,6 +147,28 @@ async fn copy_wl_copy(text: &str, content: Content) -> Result<()> {
     Ok(())
 }
 
+/// Whether `wl-copy` has `--sensitive`, which wl-clipboard 2.3.0 added and older versions
+/// reject. Asked once, from `wl-copy --help`.
+async fn wl_copy_has_sensitive() -> bool {
+    static HAS: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *HAS.get_or_init(|| async {
+        let help = Command::new("wl-copy").arg("--help").output().await;
+        let has = help.is_ok_and(|out| lists_sensitive(&out.stdout));
+        if !has {
+            eprintln!(
+                "`wl-copy` lacks --sensitive (wl-clipboard before 2.3.0): \
+                 secrets are copied without x-kde-passwordManagerHint"
+            );
+        }
+        has
+    })
+    .await
+}
+
+fn lists_sensitive(help: &[u8]) -> bool {
+    String::from_utf8_lossy(help).contains("--sensitive")
+}
+
 async fn clear_if_still_serving(child: &mut Child, clear_after: Duration) {
     if tokio::time::timeout(clear_after, child.wait())
         .await
@@ -156,5 +179,19 @@ async fn clear_if_still_serving(child: &mut Child, clear_after: Duration) {
     let cleared = Command::new("wl-copy").arg("--clear").status().await;
     if !matches!(cleared, Ok(status) if status.success()) {
         eprintln!("`wl-copy --clear` failed: {cleared:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_is_found_only_in_help_that_lists_it() {
+        // From `wl-copy --help` of wl-clipboard 2.2.1 and 2.3.0.
+        let old = b"\t-f, --foreground\tStay in the foreground instead of forking.\n";
+        let new = b"\t    --sensitive\t\tHint that the content is sensitive.\n";
+        assert!(!lists_sensitive(old));
+        assert!(lists_sensitive(new));
     }
 }
