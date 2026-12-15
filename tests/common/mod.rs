@@ -1,11 +1,13 @@
 //! Runs the service in isolation: a private D-Bus bus, optionally a headless KWin for the
 //! clipboard, a fake `pass-cli` serving `tests/fixtures/data`, and a fake notification server
-//! that records what the service reports. Every process is killed when the [`Session`] drops.
+//! that records what the service reports. Every process is killed when the [`Session`] drops,
+//! when a panic unwinds past it, or when the test process itself is killed: see [`Reaped`].
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,9 +64,50 @@ pub struct Session {
     notifications: Arc<Mutex<Vec<Notification>>>,
     _notification_conn: Connection,
     // Killed in this order on drop.
-    service: Child,
-    kwin: Option<Child>,
-    dbus: Child,
+    service: Reaped,
+    kwin: Option<Reaped>,
+    dbus: Reaped,
+}
+
+/// A child process that is killed and reaped when this drops, including during a panic.
+/// [`Reaped::spawn`] also has the kernel kill it with `SIGKILL` when the spawning thread exits,
+/// which covers a test process killed by a signal or a timeout. Spawn only from a thread that
+/// outlives the child, such as the test's own thread.
+pub struct Reaped(Child);
+
+impl Reaped {
+    pub fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let parent = std::process::id();
+        // SAFETY: the closure calls only async-signal-safe functions.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // The parent may have died before the prctl call.
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::Error::other("parent exited during spawn"));
+                }
+                Ok(())
+            });
+        }
+        command.spawn().map(Self)
+    }
+
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Session {
@@ -114,7 +157,7 @@ impl Session {
             Some(socket) => command.env("WAYLAND_DISPLAY", socket),
             None => command.env_remove("WAYLAND_DISPLAY"),
         };
-        let service = command.spawn().unwrap();
+        let service = Reaped::spawn(&mut command).unwrap();
 
         let session = Self {
             dir,
@@ -332,6 +375,7 @@ impl Session {
 }
 
 impl Drop for Session {
+    // Stops the processes before the fields drop, so `dir` outlives them.
     fn drop(&mut self) {
         for child in [
             Some(&mut self.service),
@@ -341,8 +385,7 @@ impl Drop for Session {
         .into_iter()
         .flatten()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.stop();
         }
     }
 }
@@ -400,7 +443,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// A bus with no service files, so nothing gets activated behind the test's back.
-fn start_dbus(dir: &Path) -> (Child, String) {
+pub fn start_dbus(dir: &Path) -> (Reaped, String) {
     let config = dir.join("bus.conf");
     std::fs::write(
         &config,
@@ -421,38 +464,40 @@ fn start_dbus(dir: &Path) -> (Child, String) {
         ),
     )
     .unwrap();
-    let mut dbus = Command::new("dbus-daemon")
-        .arg(format!("--config-file={}", config.display()))
-        .args(["--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("starting `dbus-daemon` failed: {e}"));
+    let mut dbus = Reaped::spawn(
+        Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .unwrap_or_else(|e| panic!("starting `dbus-daemon` failed: {e}"));
     let mut address = String::new();
-    BufReader::new(dbus.stdout.take().unwrap())
+    BufReader::new(dbus.0.stdout.take().unwrap())
         .read_line(&mut address)
         .unwrap();
     (dbus, address.trim().to_owned())
 }
 
-fn start_kwin(address: &str, dir: &Path) -> (Child, String) {
+fn start_kwin(address: &str, dir: &Path) -> (Reaped, String) {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let socket = format!(
         "pps-test-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     );
-    let kwin = Command::new("kwin_wayland")
-        .args(["--virtual", "--no-lockscreen", "--socket", &socket])
-        .env("DBUS_SESSION_BUS_ADDRESS", address)
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(dir.join("kwin.log")).unwrap())
-        .spawn()
-        .unwrap_or_else(|e| {
-            panic!("clipboard tests run on a headless KWin; starting `kwin_wayland` failed: {e}")
-        });
+    let kwin = Reaped::spawn(
+        Command::new("kwin_wayland")
+            .args(["--virtual", "--no-lockscreen", "--socket", &socket])
+            .env("DBUS_SESSION_BUS_ADDRESS", address)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(dir.join("kwin.log")).unwrap()),
+    )
+    .unwrap_or_else(|e| {
+        panic!("clipboard tests run on a headless KWin; starting `kwin_wayland` failed: {e}")
+    });
     let runtime_dir = PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap());
     let deadline = Instant::now() + STARTUP;
     while !runtime_dir.join(&socket).exists() {
