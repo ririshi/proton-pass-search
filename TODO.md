@@ -40,14 +40,12 @@ Deferred until it matters: it depends on the account type.
 
 ## Try the session lock against the real `pass-cli`
 
-The lock tests run against a fake `pass-cli` that reads the code from its terminal the way
-rpassword does. Not yet seen against Proton:
+The lock tests run against a fake `pass-cli`. pass-cli 2.8.1 was seen to print "Enter lock
+code: ", to unlock through `pinentry`, and to fail a lookup by id with only "422 Unprocessable
+Entity" while locked. Not yet seen:
 
-- **Prompt:** the service waits for the text "lock code" from "Enter lock code: ".
 - **Wrong code:** the error text that `pass-cli` prints, and whether Proton ends the session
   after some number of wrong codes.
-- **stdin as a terminal:** the unlock child gets the pseudo-terminal as stdin. Does `pass-cli`
-  act differently when stdin is a terminal?
 
 ## Smaller ideas
 

@@ -4,7 +4,7 @@
 # contents on stderr; `fail-view` does the same for `item view` only.
 #
 # A file named `locked` locks the session with its contents as the lock code: every call but
-# `session unlock` then fails as the real one does. `session unlock` reads the code from the
+# `session unlock` then fails as the real one (2.8.1) does. An item lookup by id names no lock. `session unlock` reads the code from the
 # controlling terminal with echo off, as the real one does, and removes the file if it matches.
 set -eu
 d="$FAKE_PASS_DIR"
@@ -25,6 +25,12 @@ if [ "$1 $2" = "session unlock" ]; then
     exit 1
 fi
 if [ -f "$d/locked" ]; then
+    case "$1 $2" in
+    "item view"|"item totp")
+        echo "Error: Error retrieving item" >&2
+        echo "Caused by: Invalid status code: 422 Unprocessable Entity" >&2
+        exit 1 ;;
+    esac
     echo "Session is locked. Please unlock your session and try again." >&2
     echo "Error: Could not perform operation. Reason: SessionLocked" >&2
     exit 1

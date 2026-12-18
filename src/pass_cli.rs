@@ -161,7 +161,7 @@ fn parse_logins(json: &[u8]) -> Result<Vec<Login>> {
 
 pub async fn password(share_id: &str, item_id: &str) -> Result<Zeroizing<String>> {
     let uri = format!("pass://{share_id}/{item_id}/password");
-    parse_field(&run(&["item", "view", &uri]).await?)
+    parse_field(&run_item(&["item", "view", &uri]).await?)
 }
 
 /// `pass-cli item view` ends its output with a newline that is not part of the field.
@@ -175,7 +175,7 @@ fn parse_field(out: &[u8]) -> Result<Zeroizing<String>> {
 /// The current one-time code of an item.
 pub async fn totp(share_id: &str, item_id: &str) -> Result<Zeroizing<String>> {
     let uri = format!("pass://{share_id}/{item_id}");
-    parse_totp(&run(&["item", "totp", &uri, "--output", "json"]).await?)
+    parse_totp(&run_item(&["item", "totp", &uri, "--output", "json"]).await?)
 }
 
 fn parse_totp(json: &[u8]) -> Result<Zeroizing<String>> {
@@ -188,6 +188,21 @@ fn parse_totp(json: &[u8]) -> Result<Zeroizing<String>> {
     let parsed: TotpJson =
         serde_json::from_slice(json).context("parsing `pass-cli item totp` output")?;
     Ok(parsed.totp)
+}
+
+/// Runs a lookup of one item by its ids. On a locked session, `pass-cli` 2.8.1 fails that lookup
+/// with only "422 Unprocessable Entity", so after a failure `vault list`, which names the lock,
+/// tells whether the session is locked.
+async fn run_item(args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
+    let error = match run(args).await {
+        Ok(out) => return Ok(out),
+        Err(e) if is_locked(&e) => return Err(e),
+        Err(e) => e,
+    };
+    match run(&["vault", "list", "--output", "json"]).await {
+        Err(e) if is_locked(&e) => Err(e),
+        _ => Err(error),
+    }
 }
 
 async fn run(args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {

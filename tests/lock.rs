@@ -138,16 +138,30 @@ async fn a_copy_on_a_locked_session_names_the_item_then_tries_again() {
         .filter(|c| c.starts_with("item view"))
         .count();
     assert_eq!(views, 2, "one refused while locked, one after the unlock");
-    // Each unlock reloads the list.
+    // The first load, the check that the failed view was a lock, and the reload after the unlock.
     s.eventually(Duration::from_secs(5), || {
         let lists = s
             .pass_cli_calls()
             .iter()
             .filter(|c| c.starts_with("vault list"))
             .count();
-        (lists == 2).then_some(())
+        (lists == 3).then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_copy_on_an_open_session_asks_for_no_code() {
+    let s = Session::start(Options::default()).await;
+    s.krunner_match("pp github").await;
+    let error = "Error: Invalid status code: 422 Unprocessable Entity";
+    std::fs::write(s.data.join("fail-view"), error).unwrap();
+
+    s.krunner_run(GITHUB, "").await;
+    let n = s.next_notification().await;
+    assert_eq!(n.summary, "Could not copy from GitHub");
+    assert!(n.body.contains(error), "{}", n.body);
+    assert!(s.pinentry_log().is_empty(), "{:?}", s.pinentry_log());
 }
 
 #[tokio::test(flavor = "multi_thread")]
