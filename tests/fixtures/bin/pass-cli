@@ -6,10 +6,18 @@
 # A file named `locked` locks the session with its contents as the lock code: every call but
 # `session unlock` then fails as the real one (2.8.1) does. An item lookup by id names no lock. `session unlock` reads the code from the
 # controlling terminal with echo off, as the real one does, and removes the file if it matches.
+# A file named `lock-code` is a lock that exists: `session lock` copies it to `locked`.
 set -eu
 d="$FAKE_PASS_DIR"
 echo "$*" >> "$d/calls.log"
 if [ -f "$d/fail" ]; then cat "$d/fail" >&2; exit 1; fi
+if [ "$1 $2" = "session lock" ]; then
+    if [ -f "$d/locked" ]; then echo "Session is already locked"; exit 0; fi
+    if [ ! -f "$d/lock-code" ]; then echo "Error: the session has no lock" >&2; exit 1; fi
+    cp "$d/lock-code" "$d/locked"
+    echo "Session locked successfully"
+    exit 0
+fi
 if [ "$1 $2" = "session unlock" ]; then
     if [ ! -f "$d/locked" ]; then echo "Session is not locked"; exit 0; fi
     printf 'Enter lock code: ' > /dev/tty

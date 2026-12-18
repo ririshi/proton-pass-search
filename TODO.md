@@ -41,11 +41,14 @@ Deferred until it matters: it depends on the account type.
 ## Try the session lock against the real `pass-cli`
 
 The lock tests run against a fake `pass-cli`. pass-cli 2.8.1 was seen to print "Enter lock
-code: ", to unlock through `pinentry`, and to fail a lookup by id with only "422 Unprocessable
-Entity" while locked. Not yet seen:
+code: ", to unlock through `pinentry`, to fail a lookup by id with only "422 Unprocessable
+Entity" while locked, and to print "Session is already locked" (exit 0) on a second lock. Not
+yet seen:
 
 - **Wrong code:** the error text that `pass-cli` prints, and whether Proton ends the session
   after some number of wrong codes.
+- **Lock without a lock:** the error of `pass-cli session lock` on a session without
+  `create-lock`. The fake prints "the session has no lock".
 
 ## Smaller ideas
 

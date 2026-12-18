@@ -228,6 +228,12 @@ async fn run(args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
     Ok(stdout)
 }
 
+/// Locks the session now. It needs a lock from `pass-cli session create-lock`; a session that is
+/// already locked stays locked, and the call succeeds.
+pub async fn lock() -> Result<()> {
+    run(&["session", "lock"]).await.map(drop)
+}
+
 /// Unlocks the session with its lock code.
 ///
 /// `pass-cli session unlock` reads the code from its controlling terminal only. So it runs in a

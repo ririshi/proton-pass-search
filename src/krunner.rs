@@ -5,7 +5,7 @@
 //! mode, where the prefix is optional. Enter copies the password; the action buttons copy the
 //! username or the current one-time code.
 //!
-//! The prefix alone shows a result that reloads the list. Before the first load of a locked
+//! The prefix alone shows a result that reloads the list and one that locks the session. Before the first load of a locked
 //! session, every query shows a result that unlocks it.
 
 use std::collections::HashMap;
@@ -26,6 +26,7 @@ pub const FIRST_LOAD_WAIT: Duration = Duration::from_secs(20);
 const ERROR_MATCH_ID: &str = "error";
 pub const UNLOCK_MATCH_ID: &str = "unlock";
 pub const RELOAD_MATCH_ID: &str = "reload";
+pub const LOCK_MATCH_ID: &str = "lock";
 const ACTION_USERNAME: &str = "username";
 const ACTION_TOTP: &str = "totp";
 /// `KRunner::QueryMatch::CategoryRelevance::Highest`.
@@ -70,7 +71,7 @@ impl Runner {
     async fn match_query(&self, query: String) -> Vec<RemoteMatch> {
         let query = Query::parse(query.strip_prefix(PREFIX).unwrap_or(&query));
         if query.is_empty() {
-            return vec![reload_match()];
+            return vec![reload_match(), lock_match()];
         }
         let snapshot = self.actions.index.wait_loaded(FIRST_LOAD_WAIT).await;
         if snapshot.entries.is_empty() {
@@ -96,6 +97,10 @@ impl Runner {
             ERROR_MATCH_ID => return,
             UNLOCK_MATCH_ID | RELOAD_MATCH_ID => {
                 self.actions.reload_and_notify(conn);
+                return;
+            }
+            LOCK_MATCH_ID => {
+                self.actions.lock_and_notify(conn);
                 return;
             }
             _ => {}
@@ -184,6 +189,15 @@ fn reload_match() -> RemoteMatch {
         "Reload Proton Pass logins",
         "Press Enter to load the list again from Proton Pass",
         "view-refresh",
+    )
+}
+
+fn lock_match() -> RemoteMatch {
+    plain_match(
+        LOCK_MATCH_ID,
+        "Lock Proton Pass",
+        "Press Enter to lock the session now",
+        "system-lock-screen",
     )
 }
 

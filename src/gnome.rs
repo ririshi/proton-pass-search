@@ -8,7 +8,7 @@
 //! - `pp u github` copies the username.
 //! - `pp t github` copies the one-time code.
 //!
-//! The prefix alone shows a result that reloads the list. Before the first load of a locked
+//! The prefix alone shows a result that reloads the list and one that locks the session. Before the first load of a locked
 //! session, every search shows a result that unlocks it.
 
 use std::collections::HashMap;
@@ -17,7 +17,9 @@ use std::sync::Arc;
 use zbus::{Connection, Variant, interface};
 
 use crate::actions::{Actions, Field};
-use crate::krunner::{FIRST_LOAD_WAIT, MAX_RESULTS, RELOAD_MATCH_ID, UNLOCK_MATCH_ID};
+use crate::krunner::{
+    FIRST_LOAD_WAIT, LOCK_MATCH_ID, MAX_RESULTS, RELOAD_MATCH_ID, UNLOCK_MATCH_ID,
+};
 use crate::search::Query;
 
 pub const PREFIX: &str = "pp";
@@ -30,6 +32,8 @@ const ICON: &str = ". GThemedIcon dialog-password dialog-password-symbolic";
 const UNLOCK_ID: &str = UNLOCK_MATCH_ID;
 const RELOAD_ID: &str = RELOAD_MATCH_ID;
 const RELOAD_ICON: &str = ". GThemedIcon view-refresh view-refresh-symbolic";
+const LOCK_ID: &str = LOCK_MATCH_ID;
+const LOCK_ICON: &str = ". GThemedIcon system-lock-screen system-lock-screen-symbolic";
 
 pub struct SearchProvider {
     actions: Arc<Actions>,
@@ -46,7 +50,7 @@ impl SearchProvider {
         };
         let query = Query::parse(&query);
         if query.is_empty() {
-            return vec![RELOAD_ID.to_owned()];
+            return vec![RELOAD_ID.to_owned(), LOCK_ID.to_owned()];
         }
         let snapshot = self.actions.index.wait_loaded(FIRST_LOAD_WAIT).await;
         if snapshot.entries.is_empty() && snapshot.locked {
@@ -112,6 +116,10 @@ impl SearchProvider {
         _timestamp: u32,
         #[zbus(connection)] conn: &Connection,
     ) {
+        if identifier == LOCK_ID {
+            self.actions.lock_and_notify(conn);
+            return;
+        }
         if plain_meta(&identifier).is_some() {
             self.actions.reload_and_notify(conn);
             return;
@@ -148,7 +156,8 @@ fn parse_terms(terms: &[String]) -> Option<(Field, String)> {
     Some((field, rest.join(" ")))
 }
 
-/// Name, description and icon of a result that is not an item. Picking one reloads the list.
+/// Name, description and icon of a result that is not an item. Picking the lock result locks the
+/// session; picking another reloads the list.
 fn plain_meta(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match id {
         UNLOCK_ID => Some((
@@ -160,6 +169,11 @@ fn plain_meta(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "Reload Proton Pass logins",
             "Press Enter to load the list again from Proton Pass",
             RELOAD_ICON,
+        )),
+        LOCK_ID => Some((
+            "Lock Proton Pass",
+            "Press Enter to lock the session now",
+            LOCK_ICON,
         )),
         _ => None,
     }

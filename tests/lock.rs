@@ -167,6 +167,44 @@ async fn a_failed_copy_on_an_open_session_asks_for_no_code() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_lock_result_locks_and_keeps_the_list() {
+    let s = Session::start(Options::default()).await;
+    s.krunner_match("pp github").await;
+    s.create_lock(CODE);
+
+    s.krunner_run("lock", "").await;
+    let n = s.next_notification().await;
+    assert_eq!(
+        (n.summary.as_str(), n.body.as_str()),
+        (
+            "Locked Proton Pass",
+            "The next copy asks for the session lock code."
+        )
+    );
+    assert!(s.is_locked());
+    assert_eq!(ids(&s.krunner_match("pp github").await), [GITHUB, SSO]);
+
+    // Locking again is no error.
+    s.krunner_run("lock", "").await;
+    assert_eq!(s.next_notification().await.summary, "Locked Proton Pass");
+
+    s.set_pins(&[CODE]);
+    s.krunner_run(GITHUB, "").await;
+    s.next_notification().await;
+    assert_eq!(pinentry(&s, "GETPIN").len(), 1);
+    assert!(!s.is_locked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locking_without_a_lock_shows_the_error() {
+    let s = Session::start(Options::default()).await;
+    s.krunner_run("lock", "").await;
+    let n = s.next_notification().await;
+    assert_eq!(n.summary, "Could not lock Proton Pass");
+    assert!(n.body.contains("the session has no lock"), "{}", n.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gnome_offers_the_same_unlock() {
     let s = locked_session().await;
     let ids = s.gnome_initial("pp github").await;

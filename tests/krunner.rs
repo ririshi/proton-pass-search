@@ -105,13 +105,14 @@ async fn matching_ignores_accents_and_case() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prefix_alone_offers_a_reload() {
+async fn prefix_alone_offers_a_reload_and_a_lock() {
     let s = session().await;
     for query in ["pp ", "pp    "] {
         let matches = s.krunner_match(query).await;
-        assert_eq!(ids(&matches), ["reload"]);
+        assert_eq!(ids(&matches), ["reload", "lock"]);
         assert_eq!(matches[0].1, "Reload Proton Pass logins");
-        assert!(actions(&matches[0]).is_empty());
+        assert_eq!(matches[1].1, "Lock Proton Pass");
+        assert!(matches.iter().all(|m| actions(m).is_empty()));
     }
 }
 

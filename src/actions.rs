@@ -1,5 +1,5 @@
-//! What happens when the user picks a result: copy one field of the item, or reload the list,
-//! then notify.
+//! What happens when the user picks a result: copy one field of the item, reload the list, or
+//! lock the session, then notify.
 //!
 //! If the session is locked, a pick asks for the lock code first. Each unlock reloads the list,
 //! and so does a pick when the list is older than the refresh age. Nothing else calls
@@ -150,6 +150,27 @@ impl Actions {
                 ),
             };
             notify::send(&conn, icon, &summary, &body).await;
+        });
+    }
+
+    /// Locks the session now and reports the outcome as a notification. The list stays in
+    /// memory, so searches still work; the next copy asks for the lock code.
+    pub fn lock_and_notify(&self, conn: &Connection) {
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let (icon, summary, body) = match pass_cli::lock().await {
+                Ok(()) => (
+                    "dialog-password",
+                    "Locked Proton Pass",
+                    "The next copy asks for the session lock code.".to_owned(),
+                ),
+                Err(e) => (
+                    "dialog-error",
+                    "Could not lock Proton Pass",
+                    format!("{e:#}"),
+                ),
+            };
+            notify::send(&conn, icon, summary, &body).await;
         });
     }
 

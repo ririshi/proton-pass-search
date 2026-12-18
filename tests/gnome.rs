@@ -42,19 +42,28 @@ async fn searches_without_prefix_return_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prefix_alone_offers_a_reload() {
+async fn prefix_alone_offers_a_reload_and_a_lock() {
     let s = session(false, "auto").await;
     let ids = s.gnome_initial("pp").await;
-    assert_eq!(ids, ["reload"]);
+    assert_eq!(ids, ["reload", "lock"]);
     let metas = s.gnome_metas(&ids).await;
     assert_eq!(meta(&metas[0], "name"), "Reload Proton Pass logins");
     assert_eq!(
         meta(&metas[0], "description"),
         "Press Enter to load the list again from Proton Pass"
     );
+    assert_eq!(meta(&metas[1], "name"), "Lock Proton Pass");
+    assert_eq!(
+        meta(&metas[1], "description"),
+        "Press Enter to lock the session now"
+    );
 
     s.gnome_activate("reload").await;
     assert_eq!(s.next_notification().await.summary, "Loaded 3 logins");
+    s.create_lock("1234");
+    s.gnome_activate("lock").await;
+    assert_eq!(s.next_notification().await.summary, "Locked Proton Pass");
+    assert!(s.is_locked());
 }
 
 #[tokio::test(flavor = "multi_thread")]

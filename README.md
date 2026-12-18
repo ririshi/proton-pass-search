@@ -51,7 +51,8 @@ GNOME results have no buttons, so a word after `pp` picks what to copy:
 | `pp u github` | username, or the email if the item has no username |
 | `pp t github` | one-time code |
 
-The prefix alone (`pp`) shows **Reload Proton Pass logins**, which loads the list again.
+The prefix alone (`pp`) shows **Reload Proton Pass logins**, which loads the list again, and
+**Lock Proton Pass** (see [Session lock](#session-lock)).
 
 ### Session lock
 
@@ -69,6 +70,8 @@ Then:
   the item and the field. After a wrong code, it shows the error and asks again; cancel to stop.
 - **Before the first load,** for example after you log in, every `pp` search shows
   **Proton Pass is locked**. Enter asks for the code and loads the list; then search again.
+- **Locking now:** **Lock Proton Pass** runs `pass-cli session lock`. The list stays in memory,
+  so searches still work; the next copy asks for the code.
 - **Unlocking here** also unlocks `pass-cli` in your terminals, because both use one session.
 
 ### What you see after copying

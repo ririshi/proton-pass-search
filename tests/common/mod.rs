@@ -123,6 +123,7 @@ impl Session {
             std::fs::write(data.join("fail"), message).unwrap();
         }
         if let Some(code) = options.lock_code {
+            std::fs::write(data.join("lock-code"), code).unwrap();
             std::fs::write(data.join("locked"), code).unwrap();
         }
 
@@ -221,6 +222,11 @@ impl Session {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Gives the session a lock with this code, without locking it.
+    pub fn create_lock(&self, code: &str) {
+        std::fs::write(self.data.join("lock-code"), code).unwrap();
     }
 
     pub fn is_locked(&self) -> bool {
