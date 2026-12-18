@@ -36,7 +36,7 @@ impl Unlocker {
         let mut prompt = Pinentry::start(&self.pinentry).await?;
         prompt.set("SETTITLE", TITLE).await?;
         prompt.set("SETDESC", &description(purpose)).await?;
-        prompt.set("SETPROMPT", "Lock code:").await?;
+        prompt.set("SETPROMPT", "Enter your lock code").await?;
         prompt.set("SETOK", "Unlock").await?;
         loop {
             let Some(code) = prompt.get_pin().await? else {
@@ -56,7 +56,7 @@ impl Unlocker {
 fn description(purpose: &str) -> String {
     format!(
         "Unlock Proton Pass {purpose}.\n\n\
-         Enter the lock code that you set with `pass-cli session create-lock`. This also \
-         unlocks pass-cli in your terminals, until the session is idle for its lock timeout."
+         This also unlocks pass-cli in your terminals, until the session is idle for its lock \
+         timeout."
     )
 }

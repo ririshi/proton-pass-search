@@ -66,12 +66,14 @@ async fn the_prompt_says_what_it_unlocks_and_why() {
         desc.starts_with("SETDESC Unlock Proton Pass to load your logins for search.%0A%0A"),
         "{desc}"
     );
-    assert!(desc.contains("pass-cli session create-lock"), "{desc}");
     assert!(
         desc.contains("also unlocks pass-cli in your terminals"),
         "{desc}"
     );
-    assert_eq!(pinentry(&s, "SETPROMPT"), ["SETPROMPT Lock code:"]);
+    assert_eq!(
+        pinentry(&s, "SETPROMPT"),
+        ["SETPROMPT Enter your lock code"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
